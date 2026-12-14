@@ -42,7 +42,21 @@ jobs:
         # Журнал публичный: из вывода скрипта остаются только счётчики (аудит 14.11.2026) —
         # имена каналов и списки сбоев (строки с отступом) в журнал не идут.
         run: |
-          python3 telegram_relay.py > "$RUNNER_TEMP/relay.log" 2>&1; RC=$?
-          grep -E '^(Каналов: |RELAY_KEY)' "$RUNNER_TEMP/relay.log" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "Скрипт завершился с кодом $RC"
-          exit "$RC"
+          umask 077
+          log=$(mktemp "$RUNNER_TEMP/relay.XXXXXXXX")
+          trap 'rm -f -- "$log" || :' EXIT
+          rc=0
+          python3 telegram_relay.py > "$log" 2>&1 || rc=$?
+          status=passed
+          if (( rc != 0 )); then status=failed; fi
+          {
+            printf 'telegram relay: %s (exit %d)\n' "$status" "$rc"
+            awk '
+              length($0) > 160 { next }
+              /^RELAY_KEY \(или ADMIN_TOKEN\) не задан$/ { print "reason=missing_key"; next }
+              /^Каналов: [0-9]+, отправлено: [0-9]+, не вышло: [0-9]+$/ {
+                gsub(/,/, ""); print "channels=" $2 " sent=" $4 " failures=" $7
+              }
+            ' "$log"
+          } | tee -a "$GITHUB_STEP_SUMMARY" || echo 'Summary unavailable'
+          exit "$rc"

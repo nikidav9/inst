@@ -41,8 +41,24 @@ jobs:
         # Журнал публичный: из вывода скрипта остаются только счётчики (аудит 14.11.2026) —
         # списки адресов и сбоев (строки с отступом) в журнал не идут.
         run: |
-          python3 career_relay.py > "$RUNNER_TEMP/relay.log" 2>&1; RC=$?
-          grep -E '^(Получено карьерных эндпоинтов|Эндпоинтов: |RELAY_KEY|Список карьерных|Не удалось получить список)' "$RUNNER_TEMP/relay.log" \
-            | sed -E 's/(Не удалось получить список endpoints от сервера).*/\1/' | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "Скрипт завершился с кодом $RC"
-          exit "$RC"
+          umask 077
+          log=$(mktemp "$RUNNER_TEMP/relay.XXXXXXXX")
+          trap 'rm -f -- "$log" || :' EXIT
+          rc=0
+          python3 career_relay.py > "$log" 2>&1 || rc=$?
+          status=passed
+          if (( rc != 0 )); then status=failed; fi
+          {
+            printf 'career relay: %s (exit %d)\n' "$status" "$rc"
+            awk '
+              length($0) > 160 { next }
+              /^RELAY_KEY \(или ADMIN_TOKEN\) не задан$/ { print "reason=missing_key"; next }
+              /^Не удалось получить список endpoints от сервера:/ { print "reason=endpoint_list_failed"; next }
+              /^Список карьерных endpoints пуст$/ { print "reason=no_endpoints"; next }
+              /^Получено карьерных эндпоинтов: [0-9]+$/ { print "received=" $4; next }
+              /^Эндпоинтов: [0-9]+, страниц отправлено: [0-9]+, сбоев: [0-9]+$/ {
+                gsub(/,/, ""); print "endpoints=" $2 " pages_sent=" $5 " failures=" $7
+              }
+            ' "$log"
+          } | tee -a "$GITHUB_STEP_SUMMARY" || echo 'Summary unavailable'
+          exit "$rc"
